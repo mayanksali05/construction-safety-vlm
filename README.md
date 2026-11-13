@@ -16,11 +16,12 @@ the ConstructionSite 10k test split, and **plan step 2: QLoRA fine-tuning**.
 | `scripts/01_inspect_dataset.py` | Downloads the dataset and checks counts against the paper |
 | `scripts/02_run_baseline.py` | Runs the model on the test split, saves predictions |
 | `scripts/03_evaluate.py` | Per-rule precision / recall / F1 |
-| `src/ft_data.py` | Validation hold-out and balanced training examples for fine-tuning |
+| `src/ft_data.py` | Validation hold-out, balanced training examples, zoom crops and look-alike examples (run 2) |
 | `src/vlm.py` | Model loading (4-bit option) and prompt helpers for 04-05 |
 | `scripts/04_finetune.py` | QLoRA fine-tuning on the train split (resumable) |
 | `scripts/05_predict.py` | P(yes) per image and rule, for the base or fine-tuned model |
 | `scripts/06_thresholds.py` | Picks a threshold per rule on validation, applies it to test, prints AP |
+| `scripts/07_kaggle_pipeline.py` | One command for a whole run on Kaggle: train, score on both GPUs, print the tables |
 | `slurm/baseline.sbatch` | Cluster job for steps 02 + 03 |
 | `notebooks/01_dataset_analysis.ipynb` | Explores the whole dataset: counts, attributes, image sizes, boxes, quality checks |
 
@@ -132,6 +133,39 @@ python scripts/03_evaluate.py outputs/pyes_base_test.tuned.jsonl
   4 blind spot), so thresholds for those rules are rough. Average precision
   (AP), printed by 06, does not need a threshold and is the steadier measure.
 - Training and scoring use the same yes/no prompt as the baseline.
+- On Kaggle, run `pip uninstall -y torchao` after installing the packages.
+  Kaggle ships an old torchao, and peft then fails when 05 loads the adapter.
+
+### Run 2: smarter examples for the rare rules
+
+```bash
+python scripts/04_finetune.py --out-dir outputs/ft_run2 --zoom-crops --hard-negatives --preview 8
+```
+
+Same number of training examples and steps as run 1 (3,918 and 490); only
+the examples for rules 2-4 change:
+
+- `--zoom-crops`: the repeated copies of a violation image are no longer
+  identical. One is the full image, one is mirrored, the rest are zoomed-in
+  crops (35-70% of each side, enlarged up to 1.5x) that always contain the
+  annotated violation box. For the blind-spot rule the nearest excavator is
+  kept in the crop too. No-violation examples get the same share of mirrored
+  images and crops.
+- `--hard-negatives`: 70% of the no-violation examples are look-alike images
+  (people on scaffolds / roofs for the harness rule, excavations and trenches
+  for the edge rule, excavators with people for the blind-spot rule). Reason:
+  on the validation hold-out, run 1's false alarms were almost all
+  look-alikes (harness 18 of 22, edge 21 of 26, blind spot 4 of 5).
+- `--preview N` saves N training images per rule in `<out-dir>/preview`, with
+  the question and answer for each in `index.txt`.
+- Evaluation is unchanged: full, unmodified images (05, 06, 03).
+- `05_predict.py --shard i/n` splits scoring over several GPUs.
+
+On Kaggle (GPU T4 x2) the whole run is one command, safe to leave running:
+
+```bash
+python scripts/07_kaggle_pipeline.py --name run2 --train-args "--zoom-crops --hard-negatives --preview 8"
+```
 
 ## Dataset
 

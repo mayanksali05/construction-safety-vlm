@@ -66,6 +66,8 @@ def main():
         "same setting as the baseline runs.",
     )
     ap.add_argument("--limit", type=int, default=None)
+    ap.add_argument("--shard", default=None, help="'i/n': score only every n-th image starting at i, "
+                    "to split one job over several GPUs (give each shard its own --out, then join the files)")
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
 
@@ -83,6 +85,9 @@ def main():
     ds = load_dataset(DATASET_ID, split="train" if args.split == "val" else "test")
     ids = [str(x) for x in ds["image_id"]]
     keep = [i for i, x in enumerate(ids) if args.split == "test" or is_val(x, args.val_frac)]
+    if args.shard:
+        i, n = (int(x) for x in args.shard.split("/"))
+        keep = keep[i::n]
     if args.limit:
         keep = keep[: args.limit]
     todo = [i for i in keep if ids[i] not in done]

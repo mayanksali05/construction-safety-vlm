@@ -55,3 +55,27 @@ def violation_reason(value):
 def ground_truth(example):
     """{rule_id: bool} for one dataset row."""
     return {k: has_violation(example.get(f"rule_{k}_violation")) for k in RULE_IDS}
+
+
+def boxes_of(value):
+    """List of [x1, y1, x2, y2] boxes (coordinates 0-1) from any form the
+    dataset uses: None, a dict with 'bounding_box', a list of boxes, one flat
+    box, or a JSON string of any of these. Boxes with no area are dropped."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        try:
+            return boxes_of(json.loads(value))
+        except (ValueError, TypeError):
+            return []
+    if isinstance(value, dict):
+        return boxes_of(value.get("bounding_box"))
+    if isinstance(value, (list, tuple)):
+        if len(value) == 4 and all(isinstance(x, (int, float)) for x in value):
+            x1, y1, x2, y2 = (min(1.0, max(0.0, float(x))) for x in value)
+            return [[x1, y1, x2, y2]] if (x2 > x1 and y2 > y1) else []
+        out = []
+        for b in value:
+            out.extend(boxes_of(b))
+        return out
+    return []

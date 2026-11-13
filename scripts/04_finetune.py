@@ -3,8 +3,11 @@
     # smoke test: 20 optimizer steps, checks memory and speed
     python scripts/04_finetune.py --out-dir outputs/ft_smoke --max-steps 20
 
-    # full run
+    # full run (run 1)
     python scripts/04_finetune.py --out-dir outputs/ft_qlora_r16
+
+    # run 2: same budget, smarter examples for the rare rules
+    python scripts/04_finetune.py --out-dir outputs/ft_run2 --zoom-crops --hard-negatives
 
 What is trained
   - The base model is frozen and stored in 4-bit (QLoRA).
@@ -21,6 +24,12 @@ Training data (see src/ft_data.py)
   - Target answer: "Yes. <annotator's reason>" or "No."
   - Balanced: rare-rule violations are repeated and only some no-violation
     images are used, otherwise the model learns to always say "No".
+  - --zoom-crops: the repeated copies of a rare-rule violation become a
+    mirrored copy and zoomed-in crops around the violation box.
+  - --hard-negatives: most no-violation examples for the rare rules are
+    look-alike images (e.g. an excavator with workers, but no violation).
+  - --preview N saves N training images per rule to <out-dir>/preview with
+    their questions and answers, to check by eye what the model is shown.
 
 Resuming
   The adapter and optimizer are saved to <out-dir>/last every --save-every
@@ -43,23 +52,23 @@ sys.path.insert(0, str(ROOT))
 
 import torch  # noqa: E402
 
-from src.ft_data import build_examples, split_indices  # noqa: E402
+from src.ft_data import apply_aug, build_examples, split_indices  # noqa: E402
 from src.prompts import build_yesno_prompt  # noqa: E402
-from src.rules import DATASET_ID, RULE_NAMES  # noqa: E402
+from src.rules import DATASET_ID, RULE_IDS, RULE_NAMES  # noqa: E402
 from src.vlm import END_OF_TURN, load_model, prompt_text, shrink  # noqa: E402
 
 
 def make_batch(processor, rows, items, max_pixels):
     """Tokenise a batch and build labels that cover only the answer.
 
-    items: list of (row index, rule id, answer). Every token before the
+    items: list of (row index, rule id, answer, aug). Every token before the
     answer (the image and the question) gets label -100, so the loss is
     computed only on "Yes. <reason><|im_end|>" / "No.<|im_end|>".
     """
     tok = processor.tokenizer
     images, texts, answers = [], [], []
-    for (i, k, answer) in items:
-        images.append(shrink(rows[i]["image"].convert("RGB"), max_pixels))
+    for (i, k, answer, aug) in items:
+        images.append(shrink(apply_aug(rows[i]["image"].convert("RGB"), aug, max_pixels), max_pixels))
         target = answer + END_OF_TURN
         texts.append(prompt_text(processor, build_yesno_prompt(k)) + target)
         answers.append(tok(target, add_special_tokens=False)["input_ids"])
@@ -76,6 +85,34 @@ def make_batch(processor, rows, items, max_pixels):
         labels[b, n - len(ans) : n] = enc["input_ids"][b, n - len(ans) : n]
     enc["labels"] = labels
     return enc
+
+
+def save_preview(rows, meta, examples, n, folder, max_pixels, seed):
+    """Save n training images per rule (violations first), exactly as the
+    model will see them, plus index.txt with the question and the answer."""
+    folder.mkdir(parents=True, exist_ok=True)
+    rng = random.Random(seed)
+    lines = []
+    for k in RULE_IDS:
+        mine = [e for e in examples if e[1] == k]
+        yes = [e for e in mine if e[2].startswith("Yes")]
+        no = [e for e in mine if not e[2].startswith("Yes")]
+        # prefer augmented examples: they are what is new
+        yes.sort(key=lambda e: e[3] is None)
+        no.sort(key=lambda e: e[3] is None)
+        half = (n + 1) // 2
+        picks = rng.sample(yes[: max(half * 4, half)], min(half, len(yes))) + \
+            rng.sample(no[: max((n - half) * 4, 1)], min(n - half, len(no)))
+        for j, (i, _, answer, aug) in enumerate(picks):
+            img = shrink(apply_aug(rows[i]["image"].convert("RGB"), aug, max_pixels), max_pixels)
+            kind = "full" if not aug else ("crop" if aug.get("crop") else "mirrored")
+            if aug and aug.get("crop") and aug.get("flip"):
+                kind = "crop+mirrored"
+            name = f"rule{k}_{j:02d}_{'yes' if answer.startswith('Yes') else 'no'}_{kind}_{meta[i]['image_id']}.jpg"
+            img.save(folder / name, quality=88)
+            lines.append(f"{name}\n  size: {img.size[0]}x{img.size[1]}\n  Q: {build_yesno_prompt(k).splitlines()[0]}\n  A: {answer}\n")
+    (folder / "index.txt").write_text("\n".join(lines), encoding="utf-8")
+    print(f"Preview: {len(lines)} training images saved in {folder}")
 
 
 def save_state(model, optimizer, scheduler, scaler, step, out_dir):
@@ -119,6 +156,10 @@ def main():
     ap.add_argument("--min-pos", type=int, default=200)
     ap.add_argument("--max-repeat", type=int, default=5)
     ap.add_argument("--no-reasons", action="store_true", help='train on "Yes." / "No." only')
+    ap.add_argument("--zoom-crops", action="store_true", help="run 2: mirrored copies and zoomed crops for rare rules")
+    ap.add_argument("--hard-negatives", action="store_true", help="run 2: look-alike no-violation images for rare rules")
+    ap.add_argument("--hard-frac", type=float, default=0.7, help="share of no-violation examples that are look-alikes")
+    ap.add_argument("--preview", type=int, default=0, help="save N training images per rule to <out-dir>/preview")
     ap.add_argument("--save-every", type=int, default=50, help="optimizer steps")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
@@ -137,12 +178,18 @@ def main():
     examples, stats = build_examples(
         meta, fit_idx, neg_ratio=args.neg_ratio, min_pos=args.min_pos,
         max_repeat=args.max_repeat, with_reasons=not args.no_reasons, seed=args.seed,
+        zoom_crops=args.zoom_crops, hard_negatives=args.hard_negatives, hard_frac=args.hard_frac,
     )
     print(f"Train split: {len(meta)} images -> {len(fit_idx)} for training, {len(val_idx)} held out for validation")
     for k, s in stats.items():
+        plain, flip, crop = s["violation_plain_flip_crop"]
         print(f"  rule {k} {RULE_NAMES[k]:<22} violation images {s['violation_images']:>4} "
-              f"x{s['copies_each']} = {s['violation_examples']:>4} | no-violation examples {s['no_violation_examples']:>4}")
+              f"x{s['copies_each']} = {s['violation_examples']:>4} (full {plain}, mirrored {flip}, crops {crop}) | "
+              f"no-violation examples {s['no_violation_examples']:>4} (look-alikes {s['lookalike_no_violation_examples']})")
     print(f"  total training examples per epoch: {len(examples)}")
+
+    if args.preview:
+        save_preview(ds, meta, examples, args.preview, out_dir / "preview", args.max_pixels, args.seed)
 
     # Fixed order of micro-batches for the whole run, so a resumed run
     # continues exactly where it stopped.
