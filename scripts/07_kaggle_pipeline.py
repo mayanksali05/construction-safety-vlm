@@ -3,6 +3,10 @@
     python scripts/07_kaggle_pipeline.py --name run2 \
         --train-args "--zoom-crops --hard-negatives --preview 8"
 
+    # plan step 3: structured answers (reason, severity, corrective action)
+    python scripts/07_kaggle_pipeline.py --name run3 --structured \
+        --train-args "--preview 8"
+
 What it does, in order:
   1. Trains on GPU 0 (04_finetune.py), adapter in <work>/ft_<name>.
   2. Scores the fine-tuned model with both GPUs at once (05_predict.py):
@@ -10,6 +14,10 @@ What it does, in order:
      then the other half of the test images.
   3. Joins the two test halves, picks thresholds on validation
      (06_thresholds.py) and prints the result tables (03_evaluate.py).
+  4. With --structured: trains with --structured, scores with the
+     'inspect' prompt, then lets the fine-tuned model (GPU 0) and the base
+     model (GPU 1) write full answers for every true test violation
+     (09_generate.py) and scores severity and actions (10_eval_severity.py).
 
 Made to be left running ("Save & Run All"): every step writes a log file in
 <work>/logs, a progress line is printed every 15 minutes, and every step is
@@ -58,6 +66,8 @@ def main():
     ap.add_argument("--train-args", default="", help="extra arguments for 04_finetune.py, in quotes")
     ap.add_argument("--hours", type=float, default=11.3, help="stop everything after this many hours")
     ap.add_argument("--progress-every", type=int, default=900, help="seconds between progress lines")
+    ap.add_argument("--structured", action="store_true",
+                    help="plan step 3: severity + corrective action (adds --structured to training)")
     args = ap.parse_args()
 
     work = Path(args.work)
@@ -111,8 +121,8 @@ def main():
     if (out_dir / "final" / "adapter_model.safetensors").exists():
         print(f"[skip]  train: adapter already in {out_dir / 'final'}", flush=True)
     else:
-        in_parallel(lambda: run("train", "04_finetune.py",
-                                ["--out-dir", str(out_dir)] + shlex.split(args.train_args), 0))
+        train_args = shlex.split(args.train_args) + (["--structured"] if args.structured else [])
+        in_parallel(lambda: run("train", "04_finetune.py", ["--out-dir", str(out_dir)] + train_args, 0))
     a = adapter()
     if a is None:
         print(f"No adapter was saved. Read {logs / (args.name + '_train.log')}", flush=True)
@@ -125,7 +135,7 @@ def main():
     test = work / f"pyes_{args.name}_test.jsonl"
 
     def score(step, split, out, gpu, shard=None):
-        extra = ["--shard", shard] if shard else []
+        extra = (["--shard", shard] if shard else []) + ["--prompt", "inspect" if args.structured else "yesno"]
         return run(step, "05_predict.py", ["--adapter", str(a), "--split", split, "--out", str(out)] + extra, gpu)
 
     if n_gpu >= 2:
@@ -160,6 +170,18 @@ def main():
         print("--- thresholds tuned on validation ---", flush=True)
         show("06_thresholds.py", "--val", val, "--test", test)
         show("03_evaluate.py", test.with_suffix(".tuned.jsonl"))
+    # ---------- 4. severity and corrective action ----------
+    if args.structured:
+        gen_ft = work / f"gen_{args.name}_test.jsonl"
+        gen_base = work / "gen_base_test.jsonl"
+        jobs = [lambda: run("generate_ft", "09_generate.py",
+                            ["--adapter", str(a), "--also-negatives", "25", "--out", str(gen_ft)], 0)]
+        if n_gpu >= 2:
+            jobs.append(lambda: run("generate_base", "09_generate.py",
+                                    ["--adapter", "none", "--also-negatives", "25", "--out", str(gen_base)], 1))
+        in_parallel(*jobs)
+        print(f"\n========== {args.name}: severity and corrective action ==========", flush=True)
+        show("10_eval_severity.py", *[g for g in (gen_ft, gen_base) if count_lines(g)])
     print("Pipeline finished.", flush=True)
 
 

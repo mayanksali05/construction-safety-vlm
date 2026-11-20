@@ -24,6 +24,7 @@ import re
 
 from .data import boxes_of, has_violation, violation_reason
 from .rules import RULE_IDS
+from .severity import label as severity_label
 
 
 def is_val(image_id, val_frac=0.1):
@@ -44,16 +45,26 @@ def split_indices(image_ids, val_frac=0.1):
     return fit, val
 
 
-def make_answer(violated, reason="", with_reasons=True, max_words=60):
+def make_answer(violated, reason="", with_reasons=True, max_words=60, structured=None):
     """The text the model is trained to produce.
 
     The verdict comes first ("Yes" / "No"), so evaluation can read the first
     word and score its probability. For violations the annotator's reason
     follows, which teaches the model to explain itself.
+
+    structured: a severity label (src/severity.py) for plan step 3. Then the
+    answer is "Yes. Reason: <reason> Severity: <level>. Action: <action>".
     """
     if not violated:
         return "No."
     reason = " ".join((reason or "").split()[:max_words])
+    if structured is not None:
+        parts = ["Yes."]
+        if with_reasons and reason:
+            parts.append(f"Reason: {reason.rstrip('.')}.")
+        parts.append(f"Severity: {structured['severity']}.")
+        parts.append(f"Action: {structured['action']}")
+        return " ".join(parts)
     return f"Yes. {reason}" if (with_reasons and reason) else "Yes."
 
 
@@ -176,7 +187,7 @@ def _aug_plan(n, repeat, rng):
 
 def build_examples(meta, indices, neg_ratio=2, min_pos=200, max_repeat=5,
                    with_reasons=True, seed=0, zoom_crops=False, hard_negatives=False,
-                   hard_frac=0.7):
+                   hard_frac=0.7, structured=False):
     """Build (row index, rule id, answer, aug) training examples.
 
     The raw data is very unbalanced (about 3% of image-rule pairs are
@@ -188,6 +199,8 @@ def build_examples(meta, indices, neg_ratio=2, min_pos=200, max_repeat=5,
     aug is None (the image as it is) or {"crop": [x1, y1, x2, y2] or None,
     "flip": bool}. See the module docstring for zoom_crops / hard_negatives;
     hard_frac is the share of no-violation examples taken from look-alikes.
+    structured=True adds severity and corrective action to every "Yes"
+    answer (plan step 3), from the annotator's original reason.
 
     meta: list of dataset rows without the image column, indexed by row.
     Returns (examples, stats).
@@ -208,19 +221,21 @@ def build_examples(meta, indices, neg_ratio=2, min_pos=200, max_repeat=5,
         if not zoom:
             for i in pos * repeat:
                 reason = violation_reason(meta[i].get(field))
-                examples.append((i, k, make_answer(True, reason, with_reasons), None))
+                sl = severity_label(k, reason) if structured else None
+                examples.append((i, k, make_answer(True, reason, with_reasons, structured=sl), None))
             counts["plain"] += len(pos) * repeat
         else:
             for i in pos:
                 reason = violation_reason(meta[i].get(field))
+                sl = severity_label(k, reason) if structured else None
                 boxes = boxes_of(meta[i].get(field))
                 for kind in ["plain", "flip"] + ["crop"] * (repeat - 2):
                     if kind == "crop" and not boxes:  # nothing to zoom in on
                         kind = "flip" if rng.random() < 0.5 else "plain"
                     if kind == "plain":
-                        examples.append((i, k, make_answer(True, reason, with_reasons), None))
+                        examples.append((i, k, make_answer(True, reason, with_reasons, structured=sl), None))
                     elif kind == "flip":
-                        examples.append((i, k, make_answer(True, swap_left_right(reason), with_reasons),
+                        examples.append((i, k, make_answer(True, swap_left_right(reason), with_reasons, structured=sl),
                                          {"crop": None, "flip": True}))
                     else:
                         target = _union(boxes)
@@ -232,7 +247,7 @@ def build_examples(meta, indices, neg_ratio=2, min_pos=200, max_repeat=5,
                         # A crop changes where things are, so a reason that
                         # names a position ("on the left") is left out.
                         text = "" if _POSITION.search(reason) else reason
-                        examples.append((i, k, make_answer(True, text, with_reasons),
+                        examples.append((i, k, make_answer(True, text, with_reasons, structured=sl),
                                          {"crop": crop_window(target, rng), "flip": flip}))
                     counts[kind] += 1
 

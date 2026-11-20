@@ -167,3 +167,34 @@ def parse_yesno_answer(text):
     """Model text -> (bool or None, ''). Uses the first yes/no word."""
     m = re.search(r"\b(yes|no)\b", text, flags=re.IGNORECASE)
     return (m.group(1).lower() == "yes" if m else None), ""
+
+
+# ---- plan step 3: violation + reason + severity + corrective action ----
+INSPECT_SUFFIX = ("Answer Yes or No. If Yes, also give the reason, the severity (High, Medium or Low) "
+                  "and the corrective action.")
+
+
+def build_inspect_prompt(rule_id):
+    """Same question as the yes/no prompt, but asks for a structured answer:
+    "Yes. Reason: ... Severity: High. Action: ..." or "No."."""
+    return f"{YESNO_QUESTIONS[rule_id]}\nRule: {RULES[rule_id]}\n{INSPECT_SUFFIX}"
+
+
+PROMPTS = {"yesno": build_yesno_prompt, "inspect": build_inspect_prompt}
+
+
+def parse_inspection(text):
+    """Model text -> {'violated', 'reason', 'severity', 'action'} (None if missing)."""
+    text = (text or "").strip()
+    verdict, _ = parse_yesno_answer(text)
+
+    def field(name, stop):
+        m = re.search(rf"{name}\s*:\s*(.+?)(?=\s*(?:{stop})\s*:|$)", text, flags=re.IGNORECASE | re.DOTALL)
+        return m.group(1).strip().rstrip(".").strip() if m else None
+
+    sev = field("Severity", "Action|Reason")
+    if sev:
+        m = re.match(r"(high|medium|low)\b", sev, flags=re.IGNORECASE)
+        sev = m.group(1).capitalize() if m else None
+    return {"violated": verdict, "reason": field("Reason", "Severity|Action"),
+            "severity": sev, "action": field("Action", "Severity|Reason")}

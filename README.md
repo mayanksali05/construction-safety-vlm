@@ -22,6 +22,10 @@ the ConstructionSite 10k test split, and **plan step 2: QLoRA fine-tuning**.
 | `scripts/05_predict.py` | P(yes) per image and rule, for the base or fine-tuned model |
 | `scripts/06_thresholds.py` | Picks a threshold per rule on validation, applies it to test, prints AP |
 | `scripts/07_kaggle_pipeline.py` | One command for a whole run on Kaggle: train, score on both GPUs, print the tables |
+| `src/severity.py` | Plan step 3: violation type -> severity (OSHA scale) -> corrective action -> OSHA basis |
+| `scripts/08_severity_labels.py` | Writes the severity / action label of every violation to `outputs/severity/` |
+| `scripts/09_generate.py` | Lets a model write its full answer (reason, severity, action) for every true test violation |
+| `scripts/10_eval_severity.py` | Scores severity accuracy, severity F1 and corrective actions |
 | `slurm/baseline.sbatch` | Cluster job for steps 02 + 03 |
 | `notebooks/01_dataset_analysis.ipynb` | Explores the whole dataset: counts, attributes, image sizes, boxes, quality checks |
 
@@ -166,6 +170,47 @@ On Kaggle (GPU T4 x2) the whole run is one command, safe to leave running:
 ```bash
 python scripts/07_kaggle_pipeline.py --name run2 --train-args "--zoom-crops --hard-negatives --preview 8"
 ```
+
+## Step 3: severity and corrective action
+
+Labels are rule-based and were approved by the guide (November 2026).
+`src/severity.py` reads the violation type from the annotator's reason
+(for PPE: which item is missing; a hard hat mentioned only to identify a
+worker is not counted) and assigns:
+
+- a severity on the OSHA scale (Field Operations Manual, CPL 02-00-164,
+  Chapter 6): High / Medium / Low by the most serious injury that could
+  reasonably be expected;
+- a corrective action based on the OSHA construction standard (29 CFR 1926)
+  stored in `basis`. Several missing items: highest severity, all actions.
+
+| Type | Severity | Basis |
+|---|---|---|
+| No harness at height (rule 2) | High | 1926.501(b)(1) |
+| Unprotected excavation edge (rule 3) | High | 1926.501(b)(7)(i) |
+| Worker in excavator blind spot / swing area (rule 4) | High | OSH Act 5(a)(1), OSHA interpretation 16 Jan 2003; 1926.602(a)(9)(ii) |
+| No hard hat | High | 1926.100(a) |
+| No high-visibility vest (mostly at night) | Medium | 1926.651(d); 1926.95(a) |
+| No eye / face protection | Medium | 1926.102(a)(1) |
+| No safety shoes | Medium | 1926.96 |
+| Improper clothing (shorts, bare shoulders) | Low | 1926.95(a) |
+| PPE item not stated (3 reasons) | Medium | 1926.95(a) |
+
+Counts (train / test): High 774 / 389, Medium 75 / 28, Low 42 / 19.
+
+Training target with `--structured` (prompt `inspect`):
+`Yes. Reason: <annotator reason> Severity: High. Action: <action>` or `No.`
+
+```bash
+python scripts/08_severity_labels.py          # label table for the thesis
+python scripts/07_kaggle_pipeline.py --name run3 --structured --train-args "--preview 8"
+```
+
+Run 3 uses run 1's training images (same 3,918 examples, same order); only
+the answers are longer, so detection can be compared with run 1 directly.
+After scoring, the fine-tuned and the base model write answers for all 436
+true test violations (+25 non-violations per rule) and 10 reports severity
+accuracy / F1 and action match.
 
 ## Dataset
 

@@ -33,7 +33,7 @@ from tqdm import tqdm  # noqa: E402
 
 from src.data import ground_truth  # noqa: E402
 from src.ft_data import is_val  # noqa: E402
-from src.prompts import build_yesno_prompt  # noqa: E402
+from src.prompts import PROMPTS  # noqa: E402
 from src.rules import DATASET_ID, RULE_IDS  # noqa: E402
 from src.vlm import load_model, prompt_text, shrink, yes_no_ids  # noqa: E402
 
@@ -66,6 +66,8 @@ def main():
         "same setting as the baseline runs.",
     )
     ap.add_argument("--limit", type=int, default=None)
+    ap.add_argument("--prompt", choices=sorted(PROMPTS), default="yesno",
+                    help="use 'inspect' for a model trained with --structured")
     ap.add_argument("--shard", default=None, help="'i/n': score only every n-th image starting at i, "
                     "to split one job over several GPUs (give each shard its own --out, then join the files)")
     ap.add_argument("--out", default=None)
@@ -109,7 +111,7 @@ def main():
             probs = p_yes(
                 model, processor,
                 [img for img in images for _ in RULE_IDS],
-                [build_yesno_prompt(k) for _ in images for k in RULE_IDS],
+                [PROMPTS[args.prompt](k) for _ in images for k in RULE_IDS],
                 yes_id, no_id,
             )
             n = len(RULE_IDS)
