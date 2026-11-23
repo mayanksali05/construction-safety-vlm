@@ -12,7 +12,14 @@ Severity: ... Action: ..."). The answer is parsed and stored next to the
 reference label from src/severity.py. 10_eval_severity.py scores the file.
 
 --also-negatives N adds N random non-violation pairs per rule, to see what
-the model writes when there is nothing wrong. The run can be interrupted and
+the model writes when there is nothing wrong.
+
+--force-yes starts every answer with "Yes." and lets the model write the
+rest (reason, severity, action). Use it to score severity and actions on
+the true violations independently of the yes/no decision: in a real system
+the yes/no decision comes from P(yes) and the tuned threshold (05/06), and
+only flagged cases get a written answer. Do not combine it with
+--also-negatives. The run can be interrupted and
 restarted (pairs already done are skipped).
 """
 
@@ -37,12 +44,14 @@ from src.vlm import load_model, prompt_text, shrink  # noqa: E402
 
 
 @torch.inference_mode()
-def generate(model, processor, images, prompts, max_new_tokens):
-    texts = [prompt_text(processor, p) for p in prompts]
+def generate(model, processor, images, prompts, max_new_tokens, prefix=""):
+    """Greedy answers. prefix (e.g. "Yes.") is put at the start of the
+    model's answer and returned as part of the text."""
+    texts = [prompt_text(processor, p) + prefix for p in prompts]
     inputs = processor(text=texts, images=images, padding=True, return_tensors="pt").to(model.device)
     out = model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False)
     new = out[:, inputs["input_ids"].shape[1]:]
-    return processor.batch_decode(new, skip_special_tokens=True)
+    return [prefix + t for t in processor.batch_decode(new, skip_special_tokens=True)]
 
 
 def main():
@@ -58,8 +67,12 @@ def main():
     ap.add_argument("--dtype", choices=["fp16", "bf16"], default="fp16")
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--force-yes", action="store_true",
+                    help='start every answer with "Yes." (score severity / action given a detection)')
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
+    if args.force_yes and args.also_negatives:
+        ap.error("--force-yes scores true violations only; leave out --also-negatives")
 
     from datasets import load_dataset
 
@@ -102,13 +115,14 @@ def main():
             chunk = todo[s : s + args.batch_size]
             images = [shrink(ds[i]["image"].convert("RGB"), args.max_pixels) for i, _ in chunk]
             texts = generate(model, processor, images, [build_inspect_prompt(k) for _, k in chunk],
-                             args.max_new_tokens)
+                             args.max_new_tokens, prefix="Yes." if args.force_yes else "")
             for (i, k), text in zip(chunk, texts):
                 v = meta[i].get(f"rule_{k}_violation")
                 gt = has_violation(v)
                 ref = label(k, violation_reason(v)) if gt else None
                 f.write(json.dumps({
                     "image_id": str(meta[i]["image_id"]), "rule": k, "adapter": args.adapter,
+                    "forced_yes": args.force_yes,
                     "gt_violation": gt,
                     "gt_reason": violation_reason(v) if gt else "",
                     "gt_types": ref["types"] if ref else [],
