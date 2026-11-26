@@ -33,8 +33,10 @@ OUT = ROOT / "test_images"
 def main():
     from datasets import load_dataset
 
+    print("Loading the test split (downloads it the first time)...", flush=True)
     ds = load_dataset(DATASET_ID, split="test")
     gts = [ground_truth(r) for r in ds.remove_columns("image")]
+    print(f"Test split: {len(ds)} images. Picking {PER_GROUP} per rule and {PER_GROUP} safe ones.", flush=True)
     rng = random.Random(0)
 
     picks = []  # (index, label for the file name)
@@ -48,10 +50,11 @@ def main():
     with open(OUT / "answers.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["file", "image_id"] + [f"rule_{k}_{RULE_NAMES[k]}" for k in RULE_IDS])
-        for i, label in picks:
+        for n, (i, label) in enumerate(picks, 1):
             row = ds[i]
             name = f"{label}_{row['image_id']}.jpg"
             row["image"].convert("RGB").save(OUT / name, quality=95)
+            print(f"  [{n}/{len(picks)}] saved {name}", flush=True)
             reasons = [violation_reason(row.get(f"rule_{k}_violation")) if gts[i][k] else "no violation"
                        for k in RULE_IDS]
             w.writerow([name, row["image_id"]] + reasons)

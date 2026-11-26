@@ -183,16 +183,23 @@ def main():
         f"{'4-bit' if four else '16-bit'} | thresholds {th_from} {th} | heat {I.gpu_heat()}")
     if not todo:
         log("Nothing to do.")
+    else:
+        log(f"{time.strftime('%H:%M:%S')}  Loading the model and adapter from {args.adapter} ...")
     t = time.time()
     insp = I.Inspector(args.adapter, four) if todo else None
     load_s = time.time() - t
     if insp:
-        log(f"model loaded in {load_s:.0f}s | image cache {'on' if insp.image_cache else 'off'}")
+        log(f"{time.strftime('%H:%M:%S')}  Model loaded in {load_s:.0f}s | image cache "
+            f"{'on' if insp.image_cache else 'off'}")
 
-    for f in todo:
-        log(f"\n=== {f} | heat {I.gpu_heat()}")
+    def step(fraction, message):
+        log(f"    {time.strftime('%H:%M:%S')}  {message}")
+
+    started = time.time()
+    for n, f in enumerate(todo, 1):
+        log(f"\n=== [{n}/{len(todo)}] {f} | {time.strftime('%H:%M:%S')} | heat {I.gpu_heat()}")
         t = time.time()
-        res = insp.inspect(Image.open(images / f), th)
+        res = insp.inspect(Image.open(images / f), th, on_step=step)
         took = time.time() - t
         item = {"file": f, "seconds": round(took, 1), "timings": insp.timings, "rules": []}
         for r, col in zip(res, cols):
@@ -213,7 +220,9 @@ def main():
                 log(f"      annotator: {gt_text}  [reference {row['gt_severity']}]")
             if row["pred"]:
                 log(f"      app: {row['reason']} | severity {row['severity']}\n      action: {row['action']}")
+        left = (time.time() - started) / n * (len(todo) - n)
         log(f"  {took:.0f}s | " + ", ".join(f"{s} {sec:.1f}s" for s, sec in insp.timings))
+        log(f"  Progress: {n}/{len(todo)} images done, about {left / 60:.1f} min left")
         results.append(item)
         res_path.write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
 
