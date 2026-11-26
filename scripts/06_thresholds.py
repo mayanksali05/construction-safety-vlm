@@ -11,6 +11,10 @@ The test labels are never used to choose anything.
 Also prints average precision (AP) on test for each rule. AP does not
 depend on any threshold, so it is a fair second measure, especially for the
 rare rules where the validation set has only a handful of violations.
+
+Without --test, only the thresholds are chosen and saved, next to the
+validation file as <val>.thresholds.json (e.g. for the demo app, which
+needs thresholds but no test scores).
 """
 
 import argparse
@@ -77,21 +81,31 @@ def average_precision(scores, labels):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--val", required=True)
-    ap.add_argument("--test", required=True)
+    ap.add_argument("--test", default=None, help="leave out to save the thresholds only")
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
 
-    val, test = load(args.val), load(args.test)
+    val = load(args.val)
+    test = load(args.test) if args.test else []
     thresholds = {}
-    print(f"{'Rule':<24}{'val viol.':>10}{'threshold':>11}{'val F1':>8}{'test AP':>9}")
+    print(f"{'Rule':<24}{'val viol.':>10}{'threshold':>11}{'val F1':>8}" + (f"{'test AP':>9}" if test else ""))
     for k in RULE_IDS:
         key = str(k)
         vs = [r["p_yes"][key] for r in val]
         vy = [bool(r["gt"][key]) for r in val]
         t, f = best_threshold(vs, vy)
         thresholds[key] = t
-        test_ap = average_precision([r["p_yes"][key] for r in test], [int(bool(r["gt"][key])) for r in test])
-        print(f"{str(k) + ' ' + RULE_NAMES[k]:<24}{sum(vy):>10}{t:>11.4f}{f:>8.3f}{test_ap:>9.3f}")
+        line = f"{str(k) + ' ' + RULE_NAMES[k]:<24}{sum(vy):>10}{t:>11.4f}{f:>8.3f}"
+        if test:
+            test_ap = average_precision([r["p_yes"][key] for r in test], [int(bool(r["gt"][key])) for r in test])
+            line += f"{test_ap:>9.3f}"
+        print(line)
+
+    if not args.test:
+        out = Path(args.out or Path(args.val).with_suffix(".thresholds.json"))
+        out.write_text(json.dumps(thresholds, indent=2))
+        print(f"\nThresholds saved in {out}")
+        return
 
     out = Path(args.out or Path(args.test).with_suffix(".tuned.jsonl"))
     with open(out, "w", encoding="utf-8") as f:

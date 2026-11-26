@@ -26,6 +26,9 @@ the ConstructionSite 10k test split, and **plan step 2: QLoRA fine-tuning**.
 | `scripts/08_severity_labels.py` | Writes the severity / action label of every violation to `outputs/severity/` |
 | `scripts/09_generate.py` | Lets a model write its full answer (reason, severity, action) for every true test violation |
 | `scripts/10_eval_severity.py` | Scores severity accuracy, severity F1 and corrective actions |
+| `scripts/11_export_test_images.py` | Saves 25 test images (5 per rule + 5 safe) and the annotators' answers to `test_images/` |
+| `scripts/12_app_check.py` | Runs the demo app's inspector on those images and compares it with the annotators (`summary.md`) |
+| `app/` | Streamlit demo: upload a photo, get verdict, severity and action per rule |
 | `slurm/baseline.sbatch` | Cluster job for steps 02 + 03 |
 | `notebooks/01_dataset_analysis.ipynb` | Explores the whole dataset: counts, attributes, image sizes, boxes, quality checks |
 
@@ -211,6 +214,25 @@ the answers are longer, so detection can be compared with run 1 directly.
 After scoring, the fine-tuned and the base model write answers for all 436
 true test violations (+25 non-violations per rule) and 10 reports severity
 accuracy / F1 and action match.
+
+## Demo app
+
+`run_app.bat` (or `streamlit run app/streamlit_app.py`) needs the Run 3
+adapter and its `*thresholds.json` in `models/run3`. The Kaggle thresholds
+were tuned on 16-bit base weights; on a GPU under 8 GB the app loads the
+base in 4-bit and warns that scores shift slightly. For matching thresholds,
+run `tune_4bit_thresholds.bat` once: it scores the validation hold-out with
+`05_predict.py --load-4bit`, runs `06_thresholds.py --val <file>` without
+`--test`, and copies the result into `models/run3`.
+
+To check the app against the annotators on the 25 exported test images
+(on Kaggle, with 16-bit weights and the Kaggle thresholds):
+
+```bash
+python scripts/11_export_test_images.py
+python scripts/12_app_check.py --adapter <ft_run3/final> \
+    --thresholds 0.067547,0.519521,0.136608,0.187133 --out /kaggle/working/app_check
+```
 
 ## Dataset
 

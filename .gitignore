@@ -1,6 +1,8 @@
 # --- Secrets and downloads (never commit) ---
 # hf_cache holds your Hugging Face login token, the dataset and the model.
 hf_cache/
+# a stray second cache (HF_HOME typed as "hf_cach"); nothing uses it
+hf_cach/
 .env
 *.token
 
@@ -20,6 +22,8 @@ outputs/*
 logs/
 *.out
 *.err
+test_images/
+report/
 
 # --- Model weights and checkpoints (step 2 onwards) ---
 checkpoints/

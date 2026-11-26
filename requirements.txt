@@ -7,8 +7,10 @@ datasets
 pillow
 tqdm
 bitsandbytes
-# fine-tuning (scripts/04-06)
+# fine-tuning (scripts/04-06) and the demo app (loads the LoRA adapter)
 peft
+# demo app: streamlit run app/streamlit_app.py
+streamlit
 # for notebooks/01_dataset_analysis.ipynb
 matplotlib
 notebook
